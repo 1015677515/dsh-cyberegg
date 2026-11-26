@@ -637,7 +637,12 @@ window.__ModuleLoader__.load({
     function hasEvidenceOf(row, seed, ledger, history, auto) {
       const move = dailyMoveOf(history, seed.id, ledger, row.accountId)
       if (typeof move.delta === 'number' && move.delta > 0) return true
-      if (typeof row.dailyGrantedMs === 'number') return true
+      // A daily pack granted six days ago is still a live daily pack, but it says
+      // nothing about today. Counting its mere existence as evidence made the row
+      // read 「未到账」 on every day the vendor still had an old pack alive — the
+      // mirror image of the bug that once made Raccoon claim 今日已发放 for a week.
+      // Only a pack whose inferred grant date *is* today counts.
+      if (typeof row.dailyGrantedMs === 'number' && dayKeyOf(row.dailyGrantedMs) === todayKey()) return true
       // Only a claim that actually landed (or was answered "already claimed")
       // counts. A ledger row with `inactive`/`failed` records that the vendor gave
       // us nothing to claim — it says nothing about whether a grant arrived by some
@@ -829,10 +834,18 @@ window.__ModuleLoader__.load({
           // but a vendor may serialise either. Both readings are computed and the
           // latest one that is not in the future wins — that resolves the boundary
           // without guessing which convention this vendor uses.
+          //
+          // A reading that lands later *today* counts too: a pack expiring
+          // 12-02 00:00 minus 7 days is 11-26 00:00, but the same pack serialised
+          // as 12-01 23:59 minus 7 days is 11-24 23:59, and its "+1 day" twin is
+          // 11-25 23:59 — still earlier than midnight tonight. Filtering on
+          // `<= now` threw that twin away whenever the panel happened to run in
+          // the morning, so today's grant was dated to yesterday and the row
+          // reported "not arrived" on a day it had already been paid.
           const candidates = [
             daily.expireMs - days * DAY_MS,
             daily.expireMs + DAY_MS - days * DAY_MS,
-          ].filter((ms) => ms <= now)
+          ].filter((ms) => ms <= now || dayKeyOf(ms) === todayKey())
           if (candidates.length === 0) continue
           granted = Math.max(...candidates)
         }
@@ -1383,6 +1396,15 @@ window.__ModuleLoader__.load({
       }
       const balance = payload && payload.balance ? payload.balance : null
       const claimed = payload && payload.dailyClaimedToday === true
+      // Does this log actually cover today? `logDate` is the log *file*'s date;
+      // `today` is the day the read happened. When they differ the app has not
+      // run since, so the log holds no line for today — and a missing line is
+      // not the same thing as a missing claim. Claiming `statusKnown: true` on
+      // such a log made this row report 「未到账」 every day the app was closed,
+      // which is the same false negative the Raccoon row had.
+      const logDate = typeof payload.logDate === 'string' ? payload.logDate : ''
+      const readDay = typeof payload.today === 'string' ? payload.today : ''
+      const coversToday = logDate.length > 0 && logDate === readDay
       const expireTime = balance && typeof balance.expireTime === 'string' ? balance.expireTime : ''
       return {
         accounts: [{
@@ -1391,11 +1413,13 @@ window.__ModuleLoader__.load({
           credit: balance && typeof balance.remain === 'number' ? balance.remain : undefined,
           packages: [],
           expiry: /^\d{4}-\d{2}-\d{2}/.test(expireTime) ? expireTime.slice(0, 10) : '',
-          dailyRemaining: claimed && typeof payload.dailyAmount === 'number' ? payload.dailyAmount : 0,
+          // 0 used to be published here whenever the day was not claimed, which the
+          // row's `statusKnown` inference then read as a real observation.
+          dailyRemaining: claimed && typeof payload.dailyAmount === 'number' ? payload.dailyAmount : undefined,
           checkedIn: claimed,
           actionRequired: false,
           active: true,
-          statusKnown: true,
+          statusKnown: coversToday,
           error: '',
         }],
         error: '',
@@ -2114,8 +2138,21 @@ window.__ModuleLoader__.load({
         if (!row || typeof row.credit !== 'number') return
         setHistory((current) => {
           const today = todayKey()
+          const previous = (current[platformId] || []).find((entry) => entry.date === today)
           const kept = (current[platformId] || []).filter((entry) => entry.date !== today)
-          kept.push({ date: today, total: row.credit, first: row.credit, pinnedAt: Date.now() })
+          // Pinning must not move the baseline it exists to preserve. Today's
+          // `first` reading is the lowest balance we saw today, and `max` is the
+          // peak — together they are what proves "it went up and was spent again".
+          // Overwriting both with the balance at click time (as this used to when
+          // today already had a snapshot) erased exactly that: a day whose grant
+          // arrived before an older pack expired came back as a flat 0.
+          const first = previous && typeof previous.first === 'number' ? previous.first : row.credit
+          const peak = Math.max(
+            previous && typeof previous.max === 'number' ? previous.max : row.credit,
+            row.credit,
+            first,
+          )
+          kept.push({ date: today, total: row.credit, first, max: peak, pinnedAt: Date.now() })
           kept.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
           const next = { ...current, [platformId]: kept.slice(-3) }
           saveHistory(next)
@@ -2695,7 +2732,7 @@ window.__ModuleLoader__.load({
         h('div', { style: S.headRow },
           h('div', null,
             h('h1', { style: S.title }, t('title')),
-            h('p', { style: S.subtitle }, t('subtitle') + '  ·  v6')
+            h('p', { style: S.subtitle }, t('subtitle') + '  ·  v7')
           ),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
             /**
