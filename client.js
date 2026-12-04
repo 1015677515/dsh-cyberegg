@@ -139,6 +139,7 @@ window.__ModuleLoader__.load({
       noteTraeGlobal: '免费档 · 按美元计费 · 无积分池；详情见国际服官网',
       notSupported: '不支持',
       noteQoder: '每日领 100 · 约 30 天有效（资源包声明，未逐笔核对）',
+      noteQoderCn: '官方已取消每日 100 积分登录奖励 · 仅剩资源包（约 30 天，未逐笔核对）',
       noteQoderGlobal: '官方已取消国际服的每日登录奖励 · 仅剩资源包（约 30 天，未逐笔核对）',
       qoderCanceled: '官方已取消签到奖励',
       noteCodearts: '默认签到 100/天，具体以实际为主 · 套餐周期 30 天，周期末作废',
@@ -245,6 +246,7 @@ window.__ModuleLoader__.load({
       noteTraeGlobal: 'free tier · billed in USD · no credit pool; see trae.ai for details',
       notSupported: 'n/a',
       noteQoder: 'claim 100 daily · ~30 days (declared by the pack, not verified per claim)',
+      noteQoderCn: 'Vendor withdrew the daily 100-credit login reward here · packs only (~30 days, not verified per claim)',
       noteQoderGlobal: 'Vendor withdrew the daily login reward here · packs only (~30 days, not verified per claim)',
       qoderCanceled: 'The vendor withdrew this check-in reward',
       noteCodearts: 'default check-in 100/day, actual amount varies · 30-day plan cycle, written off at cycle end',
@@ -284,7 +286,7 @@ window.__ModuleLoader__.load({
       { id: 'workbuddy', label: 'WorkBuddy', kind: 'http', needs: 'dsh-connect-workbuddy', region: 'cn', detailUrl: 'https://www.workbuddy.cn/profile/plans-usage', note: 'noteWorkbuddy' },
       { id: 'workbuddyglobal', label: 'WorkBuddy 国际服', kind: 'http', needs: 'dsh-connect-workbuddy', region: 'global', detailUrl: 'https://www.workbuddy.ai', note: 'noteWorkbuddyGlobal', defaultHidden: true },
       { id: 'codearts', label: 'CodeArts (华为云)', kind: 'http', needs: 'dsh-codearts', detailUrl: 'https://codearts.huaweicloud.com/portal/settings/personal-usage?locale=zh-cn', note: 'noteCodearts' },
-      { id: 'qodercn', label: 'Qoder 中国', provider: 'qodercn', kind: 'pack', needs: 'dsh-our-free-model', refreshHourUtc8: 10, detailUrl: 'https://qoder.cn/account/usage', note: 'noteQoder' },
+      { id: 'qodercn', label: 'Qoder 中国', provider: 'qodercn', kind: 'pack', needs: 'dsh-our-free-model', refreshHourUtc8: 10, detailUrl: 'https://qoder.cn/account/usage', note: 'noteQoderCn' },
       // 2026-11-19 实测 + 2026-11-20 用户确认：国际服的每日登录奖励已被官方下线
       // （活动列表里没有 CLAIM_BENEFIT，`addOnQuota.used` 长期为 0，−100 是过期不是消耗）。
       // 这行默认隐藏，但不删：入口还在「已隐藏」里，官方哪天恢复，取消隐藏即可。
@@ -549,15 +551,28 @@ window.__ModuleLoader__.load({
         if (entry.date === today) todayEntry = entry
         else previousEntry = entry
       }
-      // The baseline is "the balance at the start of today". The last reading from
-      // an earlier day is that value — it is the observation closest to midnight.
-      // Today's own first reading is a *worse* baseline: if the grant happened
-      // before the panel was opened (Raccoon: 6186 → 6486, first = 6486), the first
-      // reading already contains the grant and the comparison says "no change".
+      // The baseline is "the lowest the balance was today, before any grant".
+      //
+      // The last reading from an earlier day is *usually* that value — it is the
+      // observation closest to midnight. But it stops being true the moment a pack
+      // expires across midnight: yesterday's total still contained those credits,
+      // and by this morning they are gone. Raccoon does exactly this (2026-12-04:
+      // 昨天 total 9974 含一笔今天到期的 300 → 今天 first 9674 → 新发 300 → 9974).
+      // Comparing today's peak against yesterday's total then reports 0, and a day
+      // that really paid out looks like nothing happened.
+      //
+      // So take the lower of the two: yesterday's total and today's own first
+      // reading. Whichever is smaller is a balance that definitely did not yet
+      // include today's grant, which is exactly what a baseline has to be.
+      // (Today's first reading alone is still not enough — if the panel is opened
+      // after the claim, that reading already contains it. The min keeps yesterday's
+      // number in play for that case.)
       let historyDelta
       if (todayEntry) {
         const baseline = previousEntry && typeof previousEntry.total === 'number'
-          ? previousEntry.total
+          ? (typeof todayEntry.first === 'number'
+            ? Math.min(previousEntry.total, todayEntry.first)
+            : previousEntry.total)
           : (typeof todayEntry.first === 'number' ? todayEntry.first : undefined)
         if (typeof baseline === 'number') {
           // `peak` is the highest reading of today, so "it went up and was spent
@@ -1016,7 +1031,10 @@ window.__ModuleLoader__.load({
       if (/HTTP 404/.test(balanceError)) {
         return { accounts: [], error: '', missingDependency: 'dsh-our-free-model' }
       }
-      return { accounts, error: balanceError }
+      // Carry the upstream payload out. These pack platforms have no per-pack detail
+      // endpoint to fall back on, so when a row's verdict looks wrong this is the
+      // only thing that can answer "what are the packs called, when do they expire".
+      return { accounts, error: balanceError, raw: { balance: balanceValue, status: statusValue } }
     }
 
     /**
@@ -2059,7 +2077,7 @@ window.__ModuleLoader__.load({
           // 实测、2026-11-20 用户确认），而上游对点击的回应仍是「当前没有可领取的
           // 活动」——那句话读起来像插件漏签。只改写文案，不拦截调用：官方若恢复
           // 活动，会走回上面的 claimed 分支，这段自然失效。
-          const vendorCanceled = seed.id === 'qoder' && fallbackOutcome === 'inactive'
+          const vendorCanceled = (seed.id === 'qoder' || seed.id === 'qodercn') && fallbackOutcome === 'inactive'
           const notice = verified
             ? '+' + delta
             : vendorCanceled
@@ -2732,7 +2750,7 @@ window.__ModuleLoader__.load({
         h('div', { style: S.headRow },
           h('div', null,
             h('h1', { style: S.title }, t('title')),
-            h('p', { style: S.subtitle }, t('subtitle') + '  ·  v7')
+            h('p', { style: S.subtitle }, t('subtitle') + '  ·  v8')
           ),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
             /**

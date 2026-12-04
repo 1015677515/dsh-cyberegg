@@ -1,6 +1,6 @@
 {
   "name": "dsh-cyberegg",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "赛博鸡蛋查询：一个面板读遍本机所有可白嫖平台的剩余积分与今日签到状态，支持手动签到；只读余额、不弹登录、不保存任何 token",
   "icon": "assets/icon-512.png",
   "keywords": [
