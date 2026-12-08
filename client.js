@@ -142,11 +142,14 @@ window.__ModuleLoader__.load({
       noteQoderCn: '官方已取消每日 100 积分登录奖励 · 仅剩资源包（约 30 天，未逐笔核对）',
       noteQoderGlobal: '官方已取消国际服的每日登录奖励 · 仅剩资源包（约 30 天，未逐笔核对）',
       qoderCanceled: '官方已取消签到奖励',
-      noteCodearts: '默认签到 100/天，具体以实际为主 · 套餐周期 30 天，周期末作废',
+      noteCodearts: '签到 50/天 · 积分当日有效（1 天）· 套餐周期 30 天，周期末作废 · 规则以官方实际修改的为准',
       codeartsExpired: '华为云凭据已过期（access token 只有 2 小时），保活会把 token 续上 —— 稍等或去 CodeArts 卡片重新登录',
       codeartsExpiredNoKeeper: '华为云凭据已过期，且未开启保活（每 2 小时到期一次）—— 去 CodeArts 卡片重新登录',
       noteMobileclaw: '打卡礼 100 万 token/天 · 30 天有效 · 未经详实测试',
       noteTeleagent: '天翼 AI 星辰 · 每天签到 100 积分（额度以上游为准）',
+      noteDoubao: '套餐额度 + 活动赠送额度（签到 200/天、周一翻倍、办公任务 +100，每笔 30 天）· 签到在豆包客户端里做，右侧按钮会打开它',
+      openApp: '打开豆包',
+      openAppHint: '点击后打开本机豆包客户端（签到在客户端里完成）',
       noteRaccoon: '每日 300（需网页签到）· 发放后 7 天有效',
       missingTitle: '未安装',
       missingBody: '这行数据来自该插件，装上之后才会出数：',
@@ -249,11 +252,14 @@ window.__ModuleLoader__.load({
       noteQoderCn: 'Vendor withdrew the daily 100-credit login reward here · packs only (~30 days, not verified per claim)',
       noteQoderGlobal: 'Vendor withdrew the daily login reward here · packs only (~30 days, not verified per claim)',
       qoderCanceled: 'The vendor withdrew this check-in reward',
-      noteCodearts: 'default check-in 100/day, actual amount varies · 30-day plan cycle, written off at cycle end',
+      noteCodearts: 'check-in 50/day · credits valid for the day (1 day) · 30-day plan cycle written off at cycle end · vendor terms win if they change the rules',
       codeartsExpired: 'Huawei Cloud credentials expired (access token lasts 2 hours); keep-alive renews it — wait a moment or sign in again in the CodeArts card',
       codeartsExpiredNoKeeper: 'Huawei Cloud credentials expired and keep-alive is off (renews every 2 hours) — sign in again in the CodeArts card',
       noteMobileclaw: 'daily token gift 1M/day · valid 30 days · not thoroughly tested',
       noteTeleagent: 'Telecom AI TeleAgent · 100 credits per daily check-in (amount from upstream)',
+      noteDoubao: 'Package credits + bonus credits (check in for 200/day, doubled on Mondays, office tasks +100, each valid 30 days) · check-in happens in the Doubao app; the button opens it',
+      openApp: 'Open Doubao',
+      openAppHint: 'Opens the Doubao desktop app on this machine (check-in happens there)',
       noteRaccoon: 'daily 300 (claim on the web page) · valid 7 days',
       missingTitle: 'Not installed:',
       missingBody: 'These rows read through that plugin — install it to see numbers:',
@@ -298,6 +304,10 @@ window.__ModuleLoader__.load({
       { id: 'lingxi', label: 'WPS 灵犀', kind: 'lingxi', detailUrl: 'https://lingxi.wps.cn', note: 'noteLingxi', defaultHidden: true },
       { id: 'mobileclaw', label: 'MobileClaw (中国移动)', kind: 'mobileclaw', claim: 'auto', autoNote: 'autoAppLaunch', note: 'noteMobileclaw', defaultHidden: true },
       { id: 'teleagent', label: 'TeleAgent (天翼 AI)', kind: 'teleagent', needs: 'dsh-connect-teleagent', detailUrl: 'https://agent.teleai.com.cn/super', note: 'noteTeleagent' },
+      // 豆包：额度按窗口滚动（5 小时 / 周 / 活动赠送），没有「每日签到」这回事，
+      // 所以 claim 是 'none'——不渲染签到按钮、也不计入「今日签到」的分母。
+      // 它给的也不是积分绝对值，而是窗口剩余百分比，见 readDoubao 的注释。
+      { id: 'doubao', label: '豆包', kind: 'doubao', needs: 'dsh-connect-doubao', claim: 'app', appKey: 'doubao', detailUrl: 'https://www.doubao.com', note: 'noteDoubao' },
     ]
 
     /**
@@ -344,6 +354,10 @@ window.__ModuleLoader__.load({
       'dsh-connect-trae': {
         repo: 'https://github.com/dingminhua/dsh-connect-trae',
         install: 'dsh plugin --profile desktop add github:dingminhua/dsh-connect-trae',
+      },
+      'dsh-connect-doubao': {
+        repo: 'https://github.com/Wahwayhale/dsh-connect-doubao',
+        install: 'dsh plugin --profile desktop add dsh-connect-doubao',
       },
     }
 
@@ -1523,6 +1537,117 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 豆包：读 dsh-connect-doubao 的额度视图。
+     *
+     * 它给的**不是积分**，而是窗口百分比：`windows.fiveHour` / `windows.weekly` /
+     * `windows.package` 各带一个 `remainingPercent`，`windows.incentive` 是活动赠送
+     * 的数组（可能有多条，每条有自己的 label / usedAmount / totalAmount）。
+     *
+     * 所以这一行的 `credit` 留空——百分比加进顶部的「剩余合计」就是个假数字。
+     * 额度只以一句摘要放在 pill 位置（`quotaText`），由渲染层直接摆出来。
+     *
+     * 没有每日签到：seed 里 `claim: 'none'`，徽章固定「不支持」，也不进分母。
+     */
+    async function readDoubao(platform) {
+      // 这个插件的额度视图有 5 分钟缓存（QUOTA_TTL_MS = 3e5），而 GET 不穿透它。
+      // 面板的「刷新」是用户想立刻看到刚签到/刚做完任务的结果，所以优先用 POST：
+      // 它会 invalidateQuotaCache() 再读一次上游。POST 的门槛是一个写标记头
+      // （guard 里 `options.write === true` 要求 `x-dsh-doubao-write` 存在），
+      // 同源请求满足它的 loopback Origin 检查。
+      // 若碰到 403/405（老版本或更严的策略），退回 GET，宁可拿缓存也不要报错。
+      const call = (force) => fetchWithDeadline('/plugins/dsh-connect-doubao/quota', force
+        ? {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'content-type': 'application/json',
+              'x-dsh-doubao-write': '1',
+            },
+            body: '{}',
+          }
+        : { headers: { Accept: 'application/json' } })
+      let response = await call(true)
+      if (response.status === 403 || response.status === 405) response = await call(false)
+      let payload = null
+      try { payload = await response.json() } catch { /* non-JSON body */ }
+      if (!response.ok) {
+        if (response.status === 404) {
+          return { accounts: [], error: '', missingDependency: 'dsh-connect-doubao', raw: payload }
+        }
+        return { accounts: [], error: 'HTTP ' + response.status, raw: payload }
+      }
+      const windows = payload && payload.windows ? payload.windows : null
+      if (!windows) {
+        // 登录态没了或上游读失败时，路由回的是 { error } —— 那不等于「额度为 0」，
+        // 所以这里报 error 而不是造一行 0%。
+        return {
+          accounts: [],
+          error: payload && payload.error ? String(payload.error) : 'quota unavailable',
+          raw: payload,
+        }
+      }
+      // 绝对值优先。上游给的是 `used_amount` / `total_amount`（卡片上写成
+      // 「已用 0/2,142」），而百分比在“一点没用”时永远是 100%，看不出还剩多少。
+      // 5 小时窗与周窗自 2026-11 起上游已不再下发（见插件源码注释），现在只有
+      // 两项：套餐额度（window_type 4）与活动赠送（window_type 3）。
+      const amountOf = (win) => {
+        if (!win) return undefined
+        const total = typeof win.totalAmount === 'number' ? win.totalAmount : undefined
+        if (total === undefined || total <= 0) return undefined
+        const used = typeof win.usedAmount === 'number' ? win.usedAmount : 0
+        return { total, remain: Math.max(0, total - used) }
+      }
+      const pkg = amountOf(windows.package)
+      // 「天天领额度」每天发一笔、每笔自发放起 30 天有效，上游会同时挂着好几条
+      // （今天 200、昨天 200、没花完的……）。只取第一条会把额度读小，这里求和。
+      const bonusList = (Array.isArray(windows.incentive) ? windows.incentive : [])
+        .map(amountOf)
+        .filter((entry) => entry !== undefined)
+      const bonus = bonusList.length > 0
+        ? {
+            total: bonusList.reduce((sum, entry) => sum + entry.total, 0),
+            remain: bonusList.reduce((sum, entry) => sum + entry.remain, 0),
+          }
+        : undefined
+      const parts = []
+      const thousands = (n) => n.toLocaleString('en-US')
+      if (pkg) parts.push(thousands(pkg.remain))
+      if (bonus) parts.push('+' + thousands(bonus.remain))
+      const planName = payload && typeof payload.plan === 'string' ? payload.plan : ''
+      // 免费档（`plan: "免费体验"`）三项窗口全空时，不能显示「—」——那读起来像
+      // 读取失败。有套餐名就把套餐名摆出来，让「没有额度」与「没读到」分得开。
+      const quotaText = parts.length > 0
+        ? parts.join(' · ')
+        : (planName.length > 0 ? planName : undefined)
+      // 套餐剩余 + 活动剩余 = 这一行的余额，让它进顶部的「剩余合计」。
+      // 两项都没有绝对值时留 undefined，不会被当成 0 混进统计。
+      const credit = pkg === undefined && bonus === undefined
+        ? undefined
+        : (pkg ? pkg.remain : 0) + (bonus ? bonus.remain : 0)
+      return {
+        accounts: [{
+          accountId: 'doubao',
+          // 套餐名常常本身就带「豆包」二字（例如「豆包工作体验套餐」），
+      // 再加前缀会变成「豆包 · 豆包工作体验套餐」。
+          nickname: planName
+            ? (planName.indexOf('豆包') === 0 ? planName : '豆包 · ' + planName)
+            : '豆包',
+          credit,
+          packages: [],
+          expiry: '',
+          quotaText: quotaText,
+          checkedIn: undefined,
+          actionRequired: false,
+          active: true,
+          statusKnown: false,
+          error: payload && payload.exhausted === true ? 'quota exhausted' : '',
+        }],
+        error: '',
+        raw: payload,
+      }
+    }
+
     async function readPlatform(platform, force) {
       if (platform.kind === 'pack') return readPackPlatform(platform)
       if (platform.id === 'workbuddy' || platform.id === 'workbuddyglobal') return readWorkbuddy(platform)
@@ -1531,6 +1656,7 @@ window.__ModuleLoader__.load({
       if (platform.id === 'mobileclaw') return readMobileclaw(platform)
       if (platform.id === 'trae') return readTrae(platform)
       if (platform.id === 'teleagent') return readTeleagent(platform)
+      if (platform.id === 'doubao') return readDoubao(platform)
       return { accounts: [], error: 'unsupported' }
     }
 
@@ -2222,6 +2348,11 @@ window.__ModuleLoader__.load({
       // The denominator is what can actually check in: a disabled or excluded
       // account never counts as a missed check-in.
       const activeAccounts = accounts.filter((row) => row.active !== false)
+      // 有些来源只给「窗口剩余百分比」，没有积分绝对值（豆包）。那一行不显示积分，
+      // 直接把摘要摆进 pill；百分比一旦参与顶部合计就是一个假数字。
+      const quotaSummary = activeAccounts.length === 1 && typeof activeAccounts[0].quotaText === 'string'
+        ? activeAccounts[0].quotaText
+        : undefined
       const checked = activeAccounts.filter(isDone).length
       const statusKnown = activeAccounts.some((row) =>
         row.statusKnown
@@ -2229,10 +2360,18 @@ window.__ModuleLoader__.load({
         || ((seed.claim === 'auto' || seed.claim === 'link') && typeof row.dailyRemaining === 'number')
       ) || providerChecked !== null
       const pending = seed.refreshHourUtc8 ? qoderBeforeRefresh(seed) : false
+      // 绿点 = 「今天确实进账了」，不再要求 `statusKnown`。
+      //
+      // 原来的条件是 `statusKnown && checked === 全部账号`：一个平台只要上游不给
+      // 「今天签没签」的布尔值（豆包、Raccoon 的部分场景），statusKnown 就是 false，
+      // 圆点永远是黄的——哪怕余额刚涨过。`checked` 本身走的是 `isRowDone`，它认的是
+      // 「余额真的增加了」或「上游明确说已签」，而余额比较已经用
+      // `min(昨天 total, 今天 first)` 做基线，跨日过期冲抵新到账那种情况不会再判成 0。
+      // 所以这里只需要看有没有账号被判定为「今天已办」。
       const dotColor =
         state.status === 'error' ? 'var(--dsw-alias-state-error-primary)'
         : state.status === 'loading' ? 'var(--dsw-alias-state-idle-primary)'
-        : statusKnown && checked === activeAccounts.length && activeAccounts.length > 0 ? 'var(--dsw-alias-state-success-primary)'
+        : checked > 0 ? 'var(--dsw-alias-state-success-primary)'
         : 'var(--dsw-alias-state-warn-primary)'
 
       return h('div', {
@@ -2262,12 +2401,20 @@ window.__ModuleLoader__.load({
               }, t('detail'))
             : null,
           h('span', { style: S.pill },
-            activeAccounts.length > 1
-              ? activeAccounts.length + ' ' + t('accountsUnit')
-              : (known.length > 0 ? formatCredit(total) + ' ' + t('creditUnit') : t('unknown'))),
-          statusKnown
-            ? h('span', { style: checked >= activeAccounts.length && activeAccounts.length > 0 ? S.ok : S.warn }, t('checkedIn') + ' ' + checked + '/' + activeAccounts.length)
-            : (pending ? h('span', { style: S.warn }, t('pendingRefresh')) : null),
+            quotaSummary !== undefined
+              ? quotaSummary
+              : activeAccounts.length > 1
+                ? activeAccounts.length + ' ' + t('accountsUnit')
+                : (known.length > 0 ? formatCredit(total) + ' ' + t('creditUnit') : t('unknown'))),
+          // claim: 'none' 的平台（豆包、Trae 国际版）没有签到这回事，报「已签到 0/1」
+          // 等于凭空给它记一次未签。行内徽章对这类行显示的是「不支持」，两处必须一致。
+          seed.claim === 'none'
+            ? null
+            : seed.claim === 'app'
+            ? null
+            : (statusKnown
+              ? h('span', { style: checked >= activeAccounts.length && activeAccounts.length > 0 ? S.ok : S.warn }, t('checkedIn') + ' ' + checked + '/' + activeAccounts.length)
+              : (pending ? h('span', { style: S.warn }, t('pendingRefresh')) : null)),
           h('span', { style: S.spacer }),
           state.at ? h('span', { style: S.muted }, formatAgo(state.at)) : h('span', { style: S.muted }, t('neverUpdated')),
           h('select', {
@@ -2343,6 +2490,11 @@ window.__ModuleLoader__.load({
       const sawSomething = observed === true
       let badge = null
       if (seed.claim === 'none') badge = h('span', { style: S.muted }, t('notSupported'))
+      // 签到在客户端里做：能判「今天有没有进账」就给结论，判断依据与其它平台同一套
+      // （余额真的涨了 / 上游说已签），判不出来就是待确认，不硬说「未签」。
+      else if (seed.claim === 'app') badge = confirmed
+        ? h('span', { style: S.ok }, t('checkedIn'))
+        : (sawSomething ? h('span', { style: S.warn }, t('notCheckedIn')) : h('span', { style: S.idle }, t('pendingEvidence')))
       else if (seed.claim === 'once') badge = h('span', { style: S.muted }, t('onceOnly'))
       // 自动发放: said out loud; confirmed by either evidence.
       else if (seed.claim === 'auto') badge = confirmed
@@ -2415,7 +2567,25 @@ window.__ModuleLoader__.load({
         h('span', { style: S.muted }, t('creditUnit')),
         verifiedDelta ? h('span', { style: S.ok }, '+' + formatCredit(verifiedDelta)) : null,
         h('span', { style: { width: 74, textAlign: 'right' } }, badge),
-        seed.claim === 'none'
+        seed.claim === 'app'
+          // 签到按钮保留，行为是「唤起本机客户端」，签到在那边完成。
+          // 页面自己跳 `doubao://` 会被渲染层拦掉（Electron 的 will-navigate 只放行
+          // http(s)），所以改由 Host 去启动：POST 一个白名单 key，Host 用 `start` 打开。
+          ? h('button', {
+              style: { ...S.iconBtn, width: 74, textAlign: 'center' },
+              title: t('openAppHint'),
+              onClick: async (event) => {
+                event.stopPropagation()
+                try {
+                  await fetchWithDeadline('/plugins/dsh-cyberegg/launch', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ app: seed.appKey }),
+                  })
+                } catch { /* 打不开时这一行没有别的可用手段，保持静默 */ }
+              },
+            }, t('openApp'))
+          : seed.claim === 'none'
           ? h('span', { style: { ...S.iconBtn, opacity: 0.4, cursor: 'default', width: 62, textAlign: 'center' } }, t('notSupported'))
           : seed.claim === 'once'
           ? h('span', { style: { ...S.iconBtn, opacity: 0.4, cursor: 'default', width: 62, textAlign: 'center' } }, t('claim'))
@@ -2604,7 +2774,7 @@ window.__ModuleLoader__.load({
           // "nothing to claim" (`none`) and one-off rewards (`once`) stay out.
           // Leaving `auto` and `link` out was why the header could read 8/8 while
           // nine rows were on screen and Raccoon had not arrived.
-          const counts = seed.claim !== 'once' && seed.claim !== 'none'
+          const counts = seed.claim !== 'once' && seed.claim !== 'none' && seed.claim !== 'app'
           for (const row of state.accounts || []) {
             if (typeof row.credit === 'number') credit += row.credit
             if (!counts || row.active === false) continue
@@ -2750,7 +2920,7 @@ window.__ModuleLoader__.load({
         h('div', { style: S.headRow },
           h('div', null,
             h('h1', { style: S.title }, t('title')),
-            h('p', { style: S.subtitle }, t('subtitle') + '  ·  v8')
+            h('p', { style: S.subtitle }, t('subtitle') + '  ·  v9')
           ),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
             /**

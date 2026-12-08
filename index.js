@@ -11,7 +11,8 @@
  * provider: GET /api/public/v1/tasks lists the daily task, POST
  * /api/public/v1/tasks/daily_check_in/claim claims it.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -413,6 +414,106 @@ function mascotHandler(req, res) {
  * ever sees numbers.
  */
 const STORE_ROUTE = '/plugins/dsh-cyberegg/store'
+
+/**
+ * 启动本机客户端（白名单）。
+ *
+ * 为什么必须由 Host 做：DSH 的界面是 Electron，`will-navigate` 只放行 http(s)
+ * 和内部路由，页面上的 `<a href="doubao://">` 会被静默吞掉——用户点了毫无反应、
+ * 连提示都没有。Node 进程不受这条限制，所以改成「页面 POST 一个 key，Host 去
+ * 唤起对应客户端」。
+ *
+ * 安全边界两条都必须有：
+ *   1. `localRequest` —— 只有 loopback 页面能调（与其它四条路由共用同一判断）；
+ *   2. `LAUNCH_APPS` 白名单 —— 请求体只用来**查表**，绝不把它的内容拼进命令行。
+ * 少了任一条，这条路由就是一个「任意本机程序启动器」。
+ */
+const LAUNCH_ROUTE = '/plugins/dsh-cyberegg/launch'
+const LAUNCH_APPS = {
+  doubao: {
+    protocol: 'doubao://',
+    // 起 exe 而不是 `start doubao://`：这是 2026-12-07 实测出来的差别。
+    // LinkRouter 只保证「客户端在运行」，窗口留在后台；而 Electron 的
+    // single-instance 会在第二次启动时把已有窗口带到前台（进程数不变、
+    // 新进程立刻退出）。`SetForegroundWindow` 那条路走不通——它返回 false，
+    // Windows 不允许后台进程抢焦点。
+    registryKey: 'HKCR\\doubaoapp\\shell\\open\\command',
+    fallbackExe: 'F:\\Doubao\\app\\Doubao.exe',
+  },
+}
+
+/** 先把 exe 路径解析出来（注册表优先，硬编码兜底，都失败才退回协议）。 */
+function launchTarget(app) {
+  try {
+    const out = execFileSync('reg', ['query', app.registryKey, '/ve'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    // 形如：（默认）  REG_SZ  "F:\Doubao\app\Doubao.exe" -- --open-url="%1"
+    const hit = /"([^"]+\.exe)"/i.exec(out)
+    if (hit && existsSync(hit[1])) return { exe: hit[1] }
+  } catch { /* reg 缺失或键不在了 */ }
+  if (app.fallbackExe && existsSync(app.fallbackExe)) return { exe: app.fallbackExe }
+  return { protocol: app.protocol }
+}
+
+/** 启动或聚焦客户端，返回实际走的是哪条路（写进日志）。 */
+function launchApp(app) {
+  const target = launchTarget(app)
+  const child = target.exe
+    ? spawn(target.exe, [], { detached: true, stdio: 'ignore' })
+    : spawn('cmd.exe', ['/c', 'start', '', target.protocol], {
+        windowsHide: true,
+        detached: true,
+        stdio: 'ignore',
+      })
+  // spawn 的失败是异步事件，不接住会冒成未捕获异常。
+  child.on('error', () => {})
+  child.unref()
+  return target.exe ? 'exe ' + target.exe : 'protocol ' + target.protocol
+}
+
+/** 用 `start` 打开一个**固定**的协议 URL：由 Windows 决定 handler，路径无关。 */
+function launchLog(line) {
+  try {
+    const dir = join(homedir(), '.dsh', 'dsh-cyberegg')
+    mkdirSync(dir, { recursive: true })
+    appendFileSync(join(dir, 'launch.log'), new Date().toISOString() + ' ' + line + '\n')
+  } catch { /* 日志写不了不影响启动 */ }
+}
+
+async function launchHandler(req, res) {
+  launchLog('hit method=' + req.method + ' host=' + String(req.headers.host || ''))
+  if (!localRequest(req)) {
+    launchLog('reject: forbidden')
+    return sendJson(res, 403, { error: 'forbidden' })
+  }
+  if (req.method !== 'POST') {
+    launchLog('reject: method')
+    return sendJson(res, 405, { error: 'method not allowed' })
+  }
+  let body
+  try {
+    body = JSON.parse(await readBody(req))
+  } catch {
+    launchLog('reject: bad json')
+    return sendJson(res, 400, { error: 'bad json' })
+  }
+  const key = body && typeof body.app === 'string' ? body.app : ''
+  const url = Object.prototype.hasOwnProperty.call(LAUNCH_APPS, key) ? LAUNCH_APPS[key] : undefined
+  if (url === undefined) {
+    launchLog('reject: unknown app ' + JSON.stringify(key))
+    return sendJson(res, 400, { error: 'unknown app' })
+  }
+  try {
+    const route = launchApp(LAUNCH_APPS[key])
+    launchLog('spawned ' + key + ' via ' + route)
+  } catch (error) {
+    launchLog('spawn failed: ' + String((error && error.message) || error))
+    return sendJson(res, 500, { error: String((error && error.message) || error) })
+  }
+  return sendJson(res, 200, { ok: true, app: key })
+}
 const STORE_FILE = 'store.json'
 
 function storeFile() {
@@ -499,11 +600,13 @@ export function apply(ctx) {
       const offMobileclaw = server.register({ kind: 'exact', path: MC_ROUTE, handler: mobileclawHandler })
       const offMascot = server.register({ kind: 'exact', path: MASCOT_ROUTE, handler: mascotHandler })
       const offStore = server.register({ kind: 'exact', path: STORE_ROUTE, handler: storeHandler })
+      const offLaunch = server.register({ kind: 'exact', path: LAUNCH_ROUTE, handler: launchHandler })
       return () => {
         offLingxi()
         offMobileclaw()
         offMascot()
         offStore()
+        offLaunch()
       }
     }, 'credit-dashboard: routes')
   })

@@ -10,7 +10,7 @@
 
 ## 它是什么
 
-装进 DeepSeek Harness 之后，侧栏多一个图标，点开是一张表：每行一个平台，显示**剩余积分 / 今天签到没有 / 一个手动签到按钮**。
+装进 DeepSeek Harness 之后，侧栏多一个图标，点开是一张表：每行一个平台，显示**剩余积分 / 今天签到没有 / 一个手动签到按钮**。豆包那行是例外：它没有「签到」这回事，行尾按钮是「**打开豆包**」，点了会启动本机豆包客户端（签到在那边做）。
 
 它**不自己发明数字**。每个平台的数值都读自该平台已有的插件或本机 App 自己写下的记录——所以面板上的数和你打开那个 App 看到的数应该一致。
 
@@ -22,6 +22,7 @@
 | 你点「签到」时，调该平台已经存在的签到接口 | ❌ 不自动签到（自动签到交给各插件自己的功能） |
 | 展示签到前后余额变化，只有真的涨了才算成功 | ❌ 不保存、不转发任何 token / cookie |
 | 记录你自己设的刷新间隔、排序、折叠、隐藏 | ❌ 不改上游账号的任何设置 |
+| 豆包行：只读额度；按钮**启动本机豆包客户端**（签到在客户端里做） | ❌ 不代签豆包、不碰豆包对话 |
 
 ---
 
@@ -36,6 +37,7 @@
 | **Trae（国内版 / 国际版）** | [`dsh-connect-trae`](https://github.com/dingminhua/dsh-connect-trae) 的 `/usage` 文档（`?region=cn` / `?region=ai`） | ✅ 推荐（比 channel-pack 多签到状态与厂商包名） |
 | WorkBuddy（腾讯 CodeBuddy，**国内版 + 国际服**） | [`dsh-connect-workbuddy`](https://github.com/dingminhua/dsh-connect-workbuddy) | ✅ 推荐（`?region=cn` 与 `?region=global` 是两条独立账号池，面板各占一行） |
 | CodeArts（华为云） | [`dsh-codearts`](https://github.com/elegant01/dsh-codearts) | 可选 |
+| 豆包（Doubao） | [`dsh-connect-doubao`](https://github.com/Wahwayhale/dsh-connect-doubao) 的 `GET/POST /plugins/dsh-connect-doubao/quota` | 可选（**只读额度**；签到在豆包客户端里做，本插件不代签） |
 | TeleAgent（中国电信天翼 AI 星辰） | [`dsh-connect-teleagent`](https://github.com/alvinhuang0509-design/dsh-connect-teleagent) 的 `/api/teleagent-connect` RPC | ⚠️ **待验证**（新接入，作者仍在实测；读 `credits.balance` / `credits.status`，领取走 `credits.claim`） |
 | WPS 灵犀 | 本插件自带（读灵犀桌面端 Cookies，或手填 `wps_sid`） | 可选 |
 | MobileClaw（移动云震泽） | 本插件自带（读 App 自己的日志） | 可选 |
@@ -64,7 +66,8 @@
 | MiniMax Code | ✅ | ✅ 账号级 | ✅ | ✅ 签到 | **签到 400/天，连签日 1000 · 1 个月有效**（7 次实测：400 400 400 **1000** 400 400 **1000**；`claim` 回 `points`，数值由上游给） |
 | WPS 灵犀 | ✅ 累计智点 | ✅ 连续天数 | ✅ | ⚠️ **未实测** | **有效期未验证 · 未经详实测试**；需灵犀已登录或手填 sid |
 | MobileClaw | ✅ token 余额 | ✅ 今日打卡礼是否到账 | — 只读 | ✅ 日志 | 打卡礼 100 万 token/天，30 天有效；**未经详实测试** |
-| TeleAgent (天翼 AI) | ✅ | ✅ 今日是否已领 | ✅ | ⚠️ **未经详实测试** | 每日签到 **100/天**（额度由上游下发，`dailyClaimablePoints`）；刚接入、仍在实测，**未登录或 token 过期时这一行会占位提示**，而不是报「读取失败」 |
+| TeleAgent (天翼 AI) | ✅ | ✅ 今日是否已领 | ✅ | ⚠️ **未经详实测试** | 每日签到 **100/天**（额度由上游下发，`dailyClaimableTokens`）；刚接入、仍在实测，**未登录或 token 过期时这一行会占位提示**，而不是报「读取失败」 |
+| 豆包 | ✅ 套餐 + 活动赠送 | — **没有签到** | — 按钮是「打开豆包」 | ✅ 实测 | 额度分两笔：**套餐额度**（window_type 4）与**活动赠送**（window_type 3，每天发一笔、每笔 30 天），面板显示「套餐剩余 + 赠送剩余」，两者之和进顶部合计。上游自 2026-11 起**不再下发 5 小时 / 周窗口**，所以别按老文档找那两栏。右侧按钮唤起**本机豆包客户端**（由 Host 侧 `start` 该客户端 exe），**不依赖这个插件**；签到要在客户端里手动完成 |
 
 ---
 
@@ -98,8 +101,8 @@ dsh plugin --profile <你的 profile> remove dsh-cyberegg
 - **到期预警**：按「到期日」逐日归并，只统计 3 天内的金额；CodeArts 这种只给汇总额的，单独显示「周期末总共作废 + 到期日」。展开可看每天到期的具体金额
 - **近两天历史**：每个平台展开后底部有近两天的总积分变化，用来事后核对
 - **平台备注**：每行下面一行小字说明「签到给多少 + 有效期」，无法验证的会明确写「有效期未验证」
-- **积分详情**：每行右侧的「积分详情」按钮直达该平台自己的用量/账单页——Loomy、WorkBuddy（国内 / 国际）、CodeArts、Qoder（中国 / 国际）、Raccoon、Trae（国内 / 国际）、MiniMax、WPS 灵犀、TeleAgent 全都有；**只有 MobileClaw 没有**（它没有公开的用量页，数据来自本机日志）
-- **默认顺序**：Loomy → WorkBuddy → WorkBuddy 国际服 → CodeArts（华为云）→ Qoder 中国 → Qoder 国际服 → Raccoon（商汤）→ Trae → Trae 国际版 → MiniMax → WPS 灵犀 → MobileClaw → TeleAgent。拖动即可改成你自己的顺序
+- **积分详情**：每行右侧的「积分详情」按钮直达该平台自己的用量/账单页——Loomy、WorkBuddy（国内 / 国际）、CodeArts、Qoder（中国 / 国际）、Raccoon、Trae（国内 / 国际）、MiniMax、WPS 灵犀、TeleAgent、豆包全都有；**只有 MobileClaw 没有**（它没有公开的用量页，数据来自本机日志）
+- **默认顺序**：Loomy → WorkBuddy → WorkBuddy 国际服 → CodeArts（华为云）→ Qoder 中国 → Qoder 国际服 → Raccoon（商汤）→ Trae → Trae 国际版 → MiniMax → WPS 灵犀 → MobileClaw → TeleAgent → 豆包。拖动即可改成你自己的顺序
 - **默认隐藏**：**WorkBuddy 国际服、Trae 国际版、Qoder 国际服、WPS 灵犀、MobileClaw（中国移动）默认隐藏**——前两个只在你登录过对应国际区时才有内容（国际版还只有套餐档位、没有积分数字），Qoder 国际服的每日登录奖励已被官方下线（点签到会直接说明这一点），后两个读的是本机 App 的数据；底部「已隐藏：…」一点即恢复，位置不会丢
 
 ---
@@ -128,6 +131,7 @@ curl -X POST "http://127.0.0.1:<DSH端口>/plugins/dsh-cyberegg/lingxi?action=si
 - 面板里出现的只有**数字**。`wps_sid` 只存在于 Host 半身内存与上面那个 `lingxi-sid.json`（你自己填的），**永远不回传给页面**。
 - 不收集遥测，不发任何自建服务器请求。
 - 所有网络请求只发往两处：**本机 loopback**（各依赖插件自己的 `/plugins/`、`/api/` 路由，以及灵犀/MobileClaw 的两个本地读取器），或**平台官方域名**（本插件自己只连 `lingxi.wps.cn` / `wps.cn` 这两个）。本插件不直连任何第三方站点，也没有自建服务器。
+- 唯一的「启动外部程序」入口是豆包行那个按钮：Host 侧通过系统 `start` 打开本机豆包客户端。目标写在一张**固定白名单**里（目前只有 `doubao://` 一条），请求体只用来查表、不拼进命令行；路由本身还要求请求来自 loopback 页面（同一套 socket 对端 + `Host` 头校验）。
 
 ---
 
@@ -137,6 +141,7 @@ curl -X POST "http://127.0.0.1:<DSH端口>/plugins/dsh-cyberegg/lingxi?action=si
 2. **MobileClaw 只读**：它的 token 由 App 用 AES-GCM 加密，密钥来自 App 懒加载的 `master.key`，外部拿不到；面板读它日志里的余额快照，所以只有 App 运行过才会更新。
 3. **Raccoon 桌面端没有可用的每日签到接口**——底层 `credits.claimAll` 对 Raccoon 直接返回「不支持每日签到」，每日积分由服务端自动发放，因此按钮跳转网页。上游是否另有签到端点未验证。
 4. 平台接口都是各 App 的非公开接口，**上游改版会失效**——失效时该行会显示具体错误码，而不是空白。
+5. **豆包没有「每日签到」这回事**：它的额度是「套餐额度 + 活动赠送」（每天发一笔、每笔 30 天），签到要在豆包客户端里手动完成，所以这一行右侧按钮是「**打开豆包**」——由 Host 侧直接启动本机客户端，**不依赖 `dsh-connect-doubao`**。但**额度**要装了那个插件才读得到；没装时这一行显示「未安装」，按钮仍可用。
 
 ---
 
@@ -150,6 +155,7 @@ curl -X POST "http://127.0.0.1:<DSH端口>/plugins/dsh-cyberegg/lingxi?action=si
 | **Qoder 国际 / 中国** | DeepSeek **超出频率会被强制暂停**，过一段时间自动恢复，不是封号 |
 | **Raccoon（商汤）** | 同样：DeepSeek 超出频率强制暂停，过段时间恢复 |
 | **WorkBuddy** | DeepSeek **每天请求过多会临时封禁 1 天**，次日自动解开 |
+| **豆包（Doubao）** | 通过第三方插件**直连**它的对话接口（`/chat/completion`）时，服务端会以**内容审核**（`content_filter`）为由拒绝——发「测试，你是什么模型」这种话也会被拦，`inputTokens` 为 0，说明入站就被拒。开浏览器 relay 让真实页面代发，同样不通（2026-12-07 实测）。**官方网页客户端正常**。本插件只读额度，不碰对话，所以不受这条影响 |
 
 两点说明：
 
